@@ -1,0 +1,5 @@
+# Compiled binary
+/stream2cmd
+
+# Test artifacts
+/test/out/

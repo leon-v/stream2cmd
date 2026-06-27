@@ -1,0 +1,3 @@
+[2025-06-27 08:15:01] local.WARNING: Database query took longer than expected: 1.2s {"query":"select * from users"}
+[2025-06-27 08:15:02] local.ERROR: SQLSTATE[HY000]: General error: 2006 MySQL server has gone away {"exception":"[object] (PDOException(code: HY000): SQLSTATE[HY000]: General error: 2006 MySQL server has gone away at /app/vendor/laravel/framework/src/Illuminate/Database/Connection.php:712)"}
+[2025-06-27 08:15:03] local.INFO: User logged in {"user_id":42,"ip":"192.168.1.1"}
