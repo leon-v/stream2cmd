@@ -16,6 +16,29 @@ import (
 	"time"
 )
 
+// ensureFIFO creates the FIFO with world-writable permissions if it
+// doesn't already exist. If the path exists and is a FIFO this is a no-op.
+// If it exists but is not a FIFO an error is returned.
+func ensureFIFO(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.Mode()&os.ModeNamedPipe == 0 {
+			return fmt.Errorf("%s exists but is not a FIFO", path)
+		}
+		return nil // already exists
+	}
+
+	if !os.IsNotExist(err) {
+		return err
+	}
+
+	// Temporarily clear umask so the 0666 mode takes full effect.
+	mask := syscall.Umask(0)
+	defer syscall.Umask(mask)
+
+	return syscall.Mkfifo(path, 0666)
+}
+
 // openFIFO opens a FIFO for reading without blocking indefinitely.
 // It polls with a context check so cancellation isn't ignored while waiting.
 func openFIFO(ctx context.Context, path string) (*os.File, error) {
@@ -75,6 +98,10 @@ func Run(cfg Config) error {
 		var cancel func()
 		ctx, cancel = context.WithTimeout(ctx, cfg.TotalTimeout)
 		defer cancel()
+	}
+
+	if err := ensureFIFO(cfg.FIFOPath); err != nil {
+		return err
 	}
 
 	fifo, err := openFIFO(ctx, cfg.FIFOPath)
