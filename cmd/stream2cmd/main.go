@@ -155,12 +155,8 @@ func main() {
 		cmd := exec.Command(os.Args[0], os.Args[1:]...)
 		cmd.Env = append(os.Environ(), "STREAM2CMD_DAEMON=1")
 		cmd.Stdin = nil
-		if *debug {
-			cmd.Stdout = os.Stdout
-		} else {
-			cmd.Stdout = nil
-		}
-		cmd.Stderr = nil
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "stream2cmd: daemonise failed: %v\n", err)
