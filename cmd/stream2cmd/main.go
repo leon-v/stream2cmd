@@ -20,6 +20,8 @@ import (
 	"github.com/leon-v/stream2cmd/internal/bridge"
 )
 
+var version = Version
+
 var sigCh chan os.Signal
 
 // pidPath returns a predictable PID file path derived from the FIFO path.
@@ -79,12 +81,12 @@ func readProcCmdline(pid int) (fifoPath string, command string) {
 	for i, part := range parts {
 		switch part {
 		case "--fifo":
-			if i + 1 < len(parts) {
-				fifoPath = parts[i + 1]
+			if i+1 < len(parts) {
+				fifoPath = parts[i+1]
 			}
 		case "--cmd":
-			if i + 1 < len(parts) {
-				command = parts[i + 1]
+			if i+1 < len(parts) {
+				command = parts[i+1]
 			}
 		}
 	}
@@ -98,13 +100,21 @@ func main() {
 	idleMs := flag.Int("idle", 1, "Idle timeout in milliseconds before closing stdin")
 	timeoutMs := flag.Int("timeout", 0, "Total timeout in milliseconds before the process exits")
 	prefix := flag.String("prefix", "", "Prefix each line of the command's stdout with this string")
+	timePrefix := flag.Bool("time-prefix", false, "Prefix each line of the command's stdout with the Unix microsecond timestamp of the burst start")
 	d := flag.Bool("d", false, "Run as a daemon (background process)")
 	debug := flag.Bool("debug", false, "Enable debug logging to stdout")
 	daemon := flag.Bool("daemon", false, "Run as a daemon (background process)")
 	ls := flag.Bool("ls", false, "List all running stream2cmd instances")
 	list := flag.Bool("list", false, "List all running stream2cmd instances")
 	end := flag.Bool("end", false, "Stop a running stream2cmd instance watching the given FIFO")
+	v := flag.Bool("v", false, "Print version and exit")
+	versionFlag := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
+
+	if *v || *versionFlag {
+		fmt.Println(version)
+		return
+	}
 
 	if *ls || *list {
 		listInstances()
@@ -138,9 +148,10 @@ func main() {
 	}
 
 	if *fifoPath == "" || *command == "" {
-		fmt.Fprintf(os.Stderr, "Usage: stream2cmd --fifo <path> --cmd <command> [--idle <ms>] [--timeout <ms>] [--prefix <str>] [--debug] [-d|--daemon]\n")
+		fmt.Fprintf(os.Stderr, "Usage: stream2cmd --fifo <path> --cmd <command> [--idle <ms>] [--timeout <ms>] [--prefix <str>] [--time-prefix] [--debug] [-d|--daemon]\n")
 		fmt.Fprintf(os.Stderr, "       stream2cmd --fifo <path> --end\n")
 		fmt.Fprintf(os.Stderr, "       stream2cmd --ls|--list\n")
+		fmt.Fprintf(os.Stderr, "       stream2cmd -v|--version\n")
 		os.Exit(1)
 	}
 
@@ -199,6 +210,7 @@ func main() {
 			TotalTimeout: time.Duration(*timeoutMs) * time.Millisecond,
 			Debug:        debugWriter,
 			StdoutPrefix: *prefix,
+			TimePrefix:   *timePrefix,
 		})
 		if err != nil {
 			// Context cancellation or deadline expiry is the clean shutdown.

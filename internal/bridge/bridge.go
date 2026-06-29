@@ -18,17 +18,18 @@ import (
 
 // ensureFIFO creates the FIFO with world-writable permissions if it
 // doesn't already exist. If the path exists and is a FIFO this is a no-op.
-// If it exists but is not a FIFO an error is returned.
+// If it exists but is not a FIFO, the file is replaced with a FIFO.
 func ensureFIFO(path string) error {
 	info, err := os.Stat(path)
 	if err == nil {
-		if info.Mode()&os.ModeNamedPipe == 0 {
-			return fmt.Errorf("%s exists but is not a FIFO", path)
+		if info.Mode()&os.ModeNamedPipe != 0 {
+			return nil // already a FIFO
 		}
-		return nil // already exists
-	}
-
-	if !os.IsNotExist(err) {
+		// Path exists but is not a FIFO — remove and recreate.
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("failed to remove %s: %w", path, err)
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 
@@ -85,6 +86,11 @@ type Config struct {
 	// StdoutPrefix is an optional prefix prepended to each line of the
 	// spawned command's stdout.
 	StdoutPrefix string
+
+	// TimePrefix controls whether each line of the spawned command's
+	// stdout is prefixed with the Unix microsecond timestamp captured
+	// when the first byte of the current burst arrived.
+	TimePrefix bool
 }
 
 // Run opens the FIFO and enters the read-spawn-feed loop. It blocks until
@@ -132,20 +138,26 @@ func Run(cfg Config) error {
 				return nil
 			}
 			dl.data()
-			if err := handleBurst(ctx, lineCh, first, cfg, dl); err != nil {
+			burstTime := time.Now()
+			if err := handleBurst(ctx, lineCh, first, burstTime, cfg, dl); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func handleBurst(ctx context.Context, lineCh <-chan string, first string, cfg Config, dl *debugLogger) error {
+func handleBurst(ctx context.Context, lineCh <-chan string, first string, burstTime time.Time, cfg Config, dl *debugLogger) error {
 	cmd := exec.CommandContext(ctx, cfg.Command[0], cfg.Command[1:]...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
 	}
-	cmd.Stdout = &linePrefixer{writer: os.Stdout, prefix: cfg.StdoutPrefix}
+
+	prefix := cfg.StdoutPrefix
+	if cfg.TimePrefix {
+		prefix = fmt.Sprintf("%d ", burstTime.UnixMicro())
+	}
+	cmd.Stdout = &linePrefixer{writer: os.Stdout, prefix: prefix}
 	cmd.Stderr = os.Stderr
 
 	cmdStr := strings.Join(cfg.Command, " ")

@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+if [ -n "${1:-}" ]; then
+  FIFO="$1"
+  FIFO_EXTERNAL=1
+fi
+
 source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
 log "${CYAN}--debug test${CLEAR}"
@@ -46,7 +51,9 @@ sleep 0.5
 log "closing FIFO writer"
 exec 9>&-
 
-log "sending --end"
-"$PROJECT_DIR/stream2cmd" --fifo "$FIFO" --end
+if [ -z "${FIFO_EXTERNAL:-}" ]; then
+  log "sending --end"
+  "$PROJECT_DIR/stream2cmd" --fifo "$FIFO" --end
+fi
 
 ok "done"

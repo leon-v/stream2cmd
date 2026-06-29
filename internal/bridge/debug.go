@@ -28,7 +28,7 @@ func (d *debugLogger) cmdStart(command string) {
 	}
 
 	d.cmdIndex++
-	fmt.Fprintf(d.w, "[debug] Command %d started\n", d.cmdIndex)
+	fmt.Fprintf(d.w, "[stream2cmd] Command %d started\n", d.cmdIndex)
 }
 
 func (d *debugLogger) cmdEnd() {
@@ -36,7 +36,7 @@ func (d *debugLogger) cmdEnd() {
 		return
 	}
 
-	fmt.Fprintf(d.w, "[debug] Command %d ended\n", d.cmdIndex)
+	fmt.Fprintf(d.w, "[stream2cmd] Command %d ended\n", d.cmdIndex)
 }
 
 func (d *debugLogger) idle() {
@@ -45,7 +45,7 @@ func (d *debugLogger) idle() {
 	}
 
 	d.idleCount++
-	fmt.Fprintf(d.w, "[debug] Idle timeout %d — closing pipe\n", d.idleCount)
+	fmt.Fprintf(d.w, "[stream2cmd] Idle timeout %d — closing pipe\n", d.idleCount)
 }
 
 func (d *debugLogger) data() {
@@ -54,5 +54,5 @@ func (d *debugLogger) data() {
 	}
 
 	d.dataCount++
-	fmt.Fprintf(d.w, "[debug] Line %d received\n", d.dataCount)
+	fmt.Fprintf(d.w, "[stream2cmd] Line %d received\n", d.dataCount)
 }

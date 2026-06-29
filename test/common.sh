@@ -20,20 +20,19 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$SCRIPT_DIR/out"
 mkdir -p "$OUT_DIR"
 
-FIFO="$OUT_DIR/$(basename "$0" .sh).fifo"
+if [ -z "${FIFO:-}" ]; then
+  FIFO="$OUT_DIR/$(basename "$0" .sh)"
+fi
 
 SEED=$(date +%s%N | cksum | cut -d' ' -f1)
 COLLECTOR_COUNTER_FILE="$OUT_DIR/$(basename "$0" .sh).counter.$SEED"
 echo 0 > "$COLLECTOR_COUNTER_FILE"
 
 cleanup() {
-  rm -f "$FIFO" "$COLLECTOR_COUNTER_FILE"
+  rm -f "$COLLECTOR_COUNTER_FILE"
 }
 trap cleanup EXIT
 
 COLLECTOR="$SCRIPT_DIR/$(basename "$0" .sh).collector.sh $COLLECTOR_COUNTER_FILE"
 
 PREFIX="${MAGENTA}[stream] <--- "
-
-rm -f "$FIFO"
-mkfifo "$FIFO"
