@@ -72,7 +72,6 @@ func (b *Bridge) Run() error {
 
 			if errors.Is(err, io.EOF) {
 				command.End()
-
 				return nil
 			}
 
