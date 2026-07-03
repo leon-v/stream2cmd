@@ -9,7 +9,7 @@ without the overhead of a syslog daemon or a persistent TCP connection.
 ## Install
 
 ```sh
-go install ./cmd/stream2cmd
+go install ./src
 ```
 
 ## Quick start
@@ -68,7 +68,7 @@ The `common.sh` helper sets up a FIFO, a seeded counter file, and an EXIT trap f
 ## Build
 
 ```sh
-go build -o stream2cmd ./cmd/stream2cmd/
+go build -o stream2cmd ./src/
 ```
 
 ## Testing

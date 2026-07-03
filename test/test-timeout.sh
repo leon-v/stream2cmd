@@ -28,7 +28,7 @@ echo "=== Test: --timeout (should exit after 800ms) ==="
 "$PROJECT_DIR/stream2cmd" \
   --fifo "$FIFO" \
   --cmd "$COLLECTOR" \
-  --timeout 8000 \
+  --timeout 800 \
   &>"$TIMEOUT_LOG" &
 DAEMON_PID=$!
 
