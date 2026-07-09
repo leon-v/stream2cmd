@@ -91,25 +91,26 @@ func TestStartupTimeout(t *testing.T) {
 
 	fifoPath := filepath.Join(temporaryDirectory, "timeout-test.fifo")
 
-	if err := syscall.Mkfifo(fifoPath, 0666); err != nil {
+	err := syscall.Mkfifo(fifoPath, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	daemonCmd := exec.Command(binary,
+	daemonCommand := exec.Command(binary,
 		"--fifo", fifoPath,
 		"--cmd", collector,
 		"--timeout", "200",
 		"--debug", "debug",
 	)
-	daemonCmd.Dir = moduleRoot
+	daemonCommand.Dir = moduleRoot
 
 	var daemonOutput strings.Builder
-	daemonCmd.Stdout = &daemonOutput
-	daemonCmd.Stderr = &daemonOutput
+	daemonCommand.Stdout = &daemonOutput
+	daemonCommand.Stderr = &daemonOutput
 
 	// Start and wait — the FIFO will never get a writer, so the
 	// bridge should time out and exit with an error.
-	_ = daemonCmd.Run()
+	_ = daemonCommand.Run()
 
 	output := daemonOutput.String()
 	t.Logf("timeout output:\n%s", output)

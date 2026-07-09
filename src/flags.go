@@ -6,7 +6,7 @@
 // All functions must be a member of an appropriate struct within each file so they are referenced as `Type.Function()`
 package main
 
-// TODO: 
+// TODO:
 
 import (
 	"encoding/json"
@@ -33,8 +33,8 @@ type flags struct {
 	Debug      Flag
 	LS         Flag
 	List       Flag
-	End     Flag
-	Version Flag
+	End        Flag
+	Version    Flag
 	flagSet    *flag.FlagSet // cached after Load()
 	array      []*Flag       // cached after first Array() call
 }
@@ -213,7 +213,8 @@ func (flagSet *flags) LoadCommand() error {
 	Log.Out(Levels.Debug, "command binary %q", binary)
 
 	// Verify the binary exists and is executable before running anything.
-	if _, err := exec.LookPath(binary); err != nil {
+	_, err = exec.LookPath(binary)
+	if err != nil {
 		Log.Out(Levels.Debug, "binary not found: %v", err)
 		return nil
 	}
@@ -241,7 +242,8 @@ func (flagSet *flags) LoadCommand() error {
 	}
 
 	var rawConfig map[string]json.RawMessage
-	if err := json.Unmarshal(configOutput, &rawConfig); err != nil {
+	err = json.Unmarshal(configOutput, &rawConfig)
+	if err != nil {
 		Log.Out(Levels.Debug, "config not valid JSON: %v", err)
 		return nil
 	}
@@ -255,7 +257,8 @@ func (flagSet *flags) LoadCommand() error {
 		if !flag.Remote || explicit[flag.CLI] {
 			continue
 		}
-		if value, ok := rawConfig[flag.CLI]; ok {
+		value, ok := rawConfig[flag.CLI]
+		if ok {
 			flag.SetJSON(value)
 			Log.Out(Levels.Debug, "applied remote config %s", flag.CLI)
 		}

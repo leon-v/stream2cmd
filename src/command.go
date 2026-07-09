@@ -7,7 +7,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -22,7 +21,7 @@ import (
 // burst: start, feed lines to stdin, and end when the idle window
 // expires or the FIFO writer disconnects.
 type command struct {
-	execCmd        *exec.Cmd
+	execCommand    *exec.Cmd
 	stdin          io.WriteCloser
 	startedAt      time.Time
 	sequenceNumber int // incremented each time a command starts
@@ -30,7 +29,6 @@ type command struct {
 	maxLifeWindow  *time.Duration
 	// dl        *debugLogger
 
-	runContext   context.Context
 	commandParts []string
 }
 
@@ -38,7 +36,7 @@ var Command command
 
 // Alive reports whether a command is currently running.
 func (command *command) Alive() bool {
-	return command.execCmd != nil
+	return command.execCommand != nil
 }
 
 // Tick signals a poll-interval tick. If the command is alive and its
@@ -50,14 +48,14 @@ func (command *command) Tick() bool {
 
 		if *command.maxLifeWindow > 0 && elapsed > *command.maxLifeWindow {
 			Log.Out(Levels.Debug, "max life (%s) exceeded — ending command %d", *command.maxLifeWindow, command.sequenceNumber)
-			command.End()
+			command.Close()
 
 			return true
 		}
 
 		if elapsed > *command.idleWindow {
 			Log.Out(Levels.Debug, "idle timeout (%s) — ending command %d", *command.idleWindow, command.sequenceNumber)
-			command.End()
+			command.Close()
 
 			return true
 		}
@@ -70,12 +68,14 @@ func (command *command) Tick() bool {
 // it starts one first using the stored context, logger, and parts.
 func (command *command) Write(line fifoLine) error {
 	if !command.Alive() {
-		if err := command.start(command.runContext, command.commandParts, line.Time); err != nil {
+		err := command.start(command.commandParts, line.Time)
+		if err != nil {
 			return err
 		}
 	}
 
-	if prefix := Flags.Prefix.Value().(string); prefix != "" {
+	prefix := Flags.Prefix.Value().(string)
+	if prefix != "" {
 		line.Text = prefix + line.Text
 	}
 
@@ -90,12 +90,12 @@ func (command *command) Write(line fifoLine) error {
 	return nil
 }
 
-// start is the internal spawn without storing config (caller has
-// already set runContext, dl, commandParts on the struct).
-func (command *command) start(runContext context.Context, commandParts []string, lineTime time.Time) error {
-	command.execCmd = exec.CommandContext(runContext, commandParts[0], commandParts[1:]...)
+// start is the internal spawn — uses Daemon.Context so the subprocess is
+// killed when the daemon shuts down.
+func (command *command) start(commandParts []string, lineTime time.Time) error {
+	command.execCommand = exec.CommandContext(Daemon.Context, commandParts[0], commandParts[1:]...)
 
-	stdin, err := command.execCmd.StdinPipe()
+	stdin, err := command.execCommand.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("stream2cmd: cannot create stdin pipe for %s: %w", strings.Join(commandParts, " "), err)
 	}
@@ -103,10 +103,11 @@ func (command *command) start(runContext context.Context, commandParts []string,
 
 	command.sequenceNumber++
 
-	command.execCmd.Stdout = os.Stdout
-	command.execCmd.Stderr = os.Stderr
+	command.execCommand.Stdout = os.Stdout
+	command.execCommand.Stderr = os.Stderr
 
-	if err := command.execCmd.Start(); err != nil {
+	err = command.execCommand.Start()
+	if err != nil {
 		command.stdin.Close()
 
 		return fmt.Errorf("stream2cmd: cannot start command %s: %w", strings.Join(commandParts, " "), err)
@@ -118,18 +119,18 @@ func (command *command) start(runContext context.Context, commandParts []string,
 	return nil
 }
 
-// End closes stdin, waits for the subprocess to exit, and logs the
+// Close closes stdin, waits for the subprocess to exit, and logs the
 // end via the debug logger.
-func (command *command) End() {
+func (command *command) Close() {
 	Log.Out(Levels.Debug, "end of command %d", command.sequenceNumber)
 
 	if command.stdin != nil {
 		command.stdin.Close()
 	}
-	if command.execCmd != nil {
-		_ = command.execCmd.Wait()
+	if command.execCommand != nil {
+		_ = command.execCommand.Wait()
 	}
 
-	command.execCmd = nil
+	command.execCommand = nil
 	command.stdin = nil
 }

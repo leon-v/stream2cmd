@@ -25,12 +25,13 @@ func TestFIFOWriterCycles(t *testing.T) {
 
 	fifoPath := filepath.Join(temporaryDirectory, "writer-cycles.fifo")
 
-	if err := syscall.Mkfifo(fifoPath, 0666); err != nil {
+	err := syscall.Mkfifo(fifoPath, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Long idle so the command never times out.
-	daemonCmd, daemonOutput := startDaemon(t, binary, []string{
+	daemonCommand, daemonOutput := startDaemon(t, binary, []string{
 		"--fifo", fifoPath,
 		"--cmd", collector,
 		"--idle", "10000",
@@ -46,11 +47,13 @@ func TestFIFOWriterCycles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := fmt.Fprintf(fifoFile, "line 1\n"); err != nil {
+	_, err = fmt.Fprintf(fifoFile, "line 1\n")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -64,11 +67,13 @@ func TestFIFOWriterCycles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := fmt.Fprintf(fifoFile, "line 2\n"); err != nil {
+	_, err = fmt.Fprintf(fifoFile, "line 2\n")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,18 +81,19 @@ func TestFIFOWriterCycles(t *testing.T) {
 
 	// ── Stop daemon ──
 
-	if err := daemonCmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = daemonCommand.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	waitCh := make(chan error, 1)
+	waitChannel := make(chan error, 1)
 
 	go func() {
-		waitCh <- daemonCmd.Wait()
+		waitChannel <- daemonCommand.Wait()
 	}()
 
 	select {
-	case <-waitCh:
+	case <-waitChannel:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for daemon to exit")
 	}
@@ -137,13 +143,15 @@ func TestFIFOStaysOpenOnCommandEnd(t *testing.T) {
 
 	fifoPath := filepath.Join(temporaryDirectory, "fifo-stays-open.fifo")
 
-	if err := syscall.Mkfifo(fifoPath, 0666); err != nil {
+	err := syscall.Mkfifo(fifoPath, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	counterFile := filepath.Join(temporaryDirectory, "collector.counter")
 
-	if err := os.WriteFile(counterFile, []byte("0"), 0644); err != nil {
+	err = os.WriteFile(counterFile, []byte("0"), 0644)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +173,8 @@ func TestFIFOStaysOpenOnCommandEnd(t *testing.T) {
 
 	// ── First line ──
 
-	if _, err := fmt.Fprintf(fifoFile, "line 1\n"); err != nil {
+	_, err = fmt.Fprintf(fifoFile, "line 1\n")
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -174,7 +183,8 @@ func TestFIFOStaysOpenOnCommandEnd(t *testing.T) {
 
 	// ── Second line — command 2 should start on the same FIFO ──
 
-	if _, err := fmt.Fprintf(fifoFile, "line 2\n"); err != nil {
+	_, err = fmt.Fprintf(fifoFile, "line 2\n")
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,22 +192,24 @@ func TestFIFOStaysOpenOnCommandEnd(t *testing.T) {
 
 	// ── Stop daemon ──
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := daemonCmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = daemonCmd.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	waitCh := make(chan error, 1)
+	waitChannel := make(chan error, 1)
 
 	go func() {
-		waitCh <- daemonCmd.Wait()
+		waitChannel <- daemonCmd.Wait()
 	}()
 
 	select {
-	case <-waitCh:
+	case <-waitChannel:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for daemon to exit")
 	}

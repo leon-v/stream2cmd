@@ -20,7 +20,8 @@ func findModuleRoot(t *testing.T) string {
 	directory := workingDirectory
 
 	for {
-		if _, err := os.Stat(filepath.Join(directory, "go.mod")); err == nil {
+		_, err = os.Stat(filepath.Join(directory, "go.mod"))
+		if err == nil {
 			return directory
 		}
 
@@ -59,7 +60,8 @@ func buildCollector(t *testing.T, moduleRoot, temporaryDirectory string) string 
 	buildCollector := exec.Command("go", "build", "-o", collector, "./test/fixtures/collector/")
 	buildCollector.Dir = moduleRoot
 
-	if collectorOutput, err := buildCollector.CombinedOutput(); err != nil {
+	collectorOutput, err := buildCollector.CombinedOutput()
+	if err != nil {
 		t.Fatalf("collector build failed: %v\n%s", err, collectorOutput)
 	}
 
@@ -71,23 +73,24 @@ func buildCollector(t *testing.T, moduleRoot, temporaryDirectory string) string 
 func startDaemon(t *testing.T, binary string, args []string, extraEnv []string, moduleRoot string) (*exec.Cmd, *strings.Builder) {
 	t.Helper()
 
-	daemonCmd := exec.Command(binary, args...)
-	daemonCmd.Env = append(os.Environ(), extraEnv...)
-	daemonCmd.Dir = moduleRoot
+	daemonCommand := exec.Command(binary, args...)
+	daemonCommand.Env = append(os.Environ(), extraEnv...)
+	daemonCommand.Dir = moduleRoot
 
 	var daemonOutput strings.Builder
-	daemonCmd.Stdout = &daemonOutput
-	daemonCmd.Stderr = &daemonOutput
+	daemonCommand.Stdout = &daemonOutput
+	daemonCommand.Stderr = &daemonOutput
 
-	if err := daemonCmd.Start(); err != nil {
+	err := daemonCommand.Start()
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(func() {
-		if daemonCmd.Process != nil {
-			daemonCmd.Process.Kill()
+		if daemonCommand.Process != nil {
+			daemonCommand.Process.Kill()
 		}
 	})
 
-	return daemonCmd, &daemonOutput
+	return daemonCommand, &daemonOutput
 }

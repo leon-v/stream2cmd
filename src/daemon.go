@@ -16,19 +16,39 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Daemon manages the process lifecycle: PID files, instance listing,
 // and /proc introspection.
 type daemon struct {
-	Context       context.Context
-	cancel        context.CancelFunc
-	pidFilePath   string // set by Daemonise, cleaned up at process exit
-	ErrDaemonised error
+	Context         context.Context
+	cancel          context.CancelFunc
+	pidFilePath     string // set by Daemonise, cleaned up at process exit
+	ErrDaemonised   error
+	ErrShuttingDown error
 }
 
 var Daemon = daemon{
-	ErrDaemonised: fmt.Errorf("daemon started"),
+	ErrDaemonised:   fmt.Errorf("daemon started"),
+	ErrShuttingDown: fmt.Errorf("shutting down"),
+}
+
+// Shutdown returns ErrShuttingDown if the daemon context has been cancelled
+// (e.g. by SIGINT/SIGTERM). Callers should use this to begin clean shutdown.
+func (daemon *daemon) Shutdown() error {
+	if daemon.Context != nil && daemon.Context.Err() != nil {
+		return daemon.ErrShuttingDown
+	}
+
+	return nil
+}
+
+// Cancel cancels the daemon context, triggering a clean shutdown.
+func (daemon *daemon) Cancel() {
+	if daemon.cancel != nil {
+		daemon.cancel()
+	}
 }
 
 // PidPath returns a predictable PID file path derived from Flags.FIFOPath.
@@ -40,11 +60,14 @@ func (daemon) PidPath() string {
 // pidFileValue extracts a named flag value from the JSON metadata embedded in a
 // PID file. Returns nil if the file is too short, unparseable, or the key is missing.
 func (daemon) pidFileValue(contents []byte, key string) *string {
-	if lines := strings.SplitN(string(contents), "\n", 3); len(lines) >= 3 {
+	lines := strings.SplitN(string(contents), "\n", 3)
+	if len(lines) >= 3 {
 		var values map[string]any
 
-		if err := json.Unmarshal([]byte(lines[1]), &values); err == nil {
-			if v, ok := values[key].(string); ok {
+		err := json.Unmarshal([]byte(lines[1]), &values)
+		if err == nil {
+			v, ok := values[key].(string)
+			if ok {
 				return &v
 			}
 		}
@@ -87,15 +110,15 @@ func (daemon) ListInstances() {
 			continue
 		}
 
-		def := "?"
+		placeholder := "?"
 		fifoPath := Daemon.pidFileValue(fileContents, "fifo")
 		if fifoPath == nil {
-			fifoPath = &def
+			fifoPath = &placeholder
 		}
 
 		command := Daemon.pidFileValue(fileContents, "cmd")
 		if command == nil {
-			command = &def
+			command = &placeholder
 		}
 
 		fmt.Printf("%-8d %-32s %s\n", processID, *fifoPath, *command)
@@ -132,7 +155,8 @@ func (daemon) Dispatch() (handled bool, err error) {
 		if err != nil {
 			return true, fmt.Errorf("process not found: %d", processID)
 		}
-		if err := process.Signal(syscall.SIGTERM); err != nil {
+		err = process.Signal(syscall.SIGTERM)
+		if err != nil {
 			return true, fmt.Errorf("signal failed: %s", err)
 		}
 		os.Remove(pidFilePath)
@@ -152,7 +176,8 @@ func (daemon *daemon) Daemonise() error {
 		daemonCommand.Stdout = os.Stdout
 		daemonCommand.Stderr = os.Stderr
 		daemonCommand.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if err := daemonCommand.Start(); err != nil {
+		err := daemonCommand.Start()
+		if err != nil {
 			return fmt.Errorf("daemonise failed: %w", err)
 		}
 		Log.Out(Levels.Notice, "daemon started (PID %d)", daemonCommand.Process.Pid)
@@ -172,7 +197,8 @@ func (daemon *daemon) Daemonise() error {
 
 	contents := fmt.Sprintf("%d\n%s\n", os.Getpid(), jsonData)
 
-	if err := os.WriteFile(daemon.pidFilePath, []byte(contents), 0644); err != nil {
+	err := os.WriteFile(daemon.pidFilePath, []byte(contents), 0644)
+	if err != nil {
 		return fmt.Errorf("failed to write PID file: %w", err)
 	}
 
@@ -185,6 +211,11 @@ func (daemon *daemon) Daemonise() error {
 		<-signalChannel
 		daemon.cancel()
 	}()
+
+	timeoutMs := Flags.TimeoutMs.Value().(int)
+	if timeoutMs > 0 {
+		time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, daemon.Cancel)
+	}
 
 	context.AfterFunc(daemon.Context, func() {
 		Log.Out(Levels.Debug, "removing pid file %s", daemon.pidFilePath)

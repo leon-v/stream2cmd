@@ -31,7 +31,8 @@ func TestSlowStream(t *testing.T) {
 
 	fifo := filepath.Join(temporaryDirectory, "slow-stream.fifo")
 
-	if err := syscall.Mkfifo(fifo, 0666); err != nil {
+	err = syscall.Mkfifo(fifo, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -42,7 +43,8 @@ func TestSlowStream(t *testing.T) {
 	buildCollector := exec.Command("go", "build", "-o", collector, "./test/fixtures/collector/")
 	buildCollector.Dir = moduleRoot
 
-	if collectorOutput, err := buildCollector.CombinedOutput(); err != nil {
+	collectorOutput, err := buildCollector.CombinedOutput()
+	if err != nil {
 		t.Fatalf("collector build failed: %v\n%s", err, collectorOutput)
 	}
 
@@ -50,31 +52,33 @@ func TestSlowStream(t *testing.T) {
 
 	counterFile := filepath.Join(temporaryDirectory, "collector.counter")
 
-	if err := os.WriteFile(counterFile, []byte("0"), 0644); err != nil {
+	err = os.WriteFile(counterFile, []byte("0"), 0644)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	daemonCmd := exec.Command(binary,
+	daemonCommand := exec.Command(binary,
 		"--fifo", fifo,
 		"--cmd", collector,
 		"--idle", "200",
 		"--prefix", "PREFIX ",
 		"--debug", "debug",
 	)
-	daemonCmd.Env = append(os.Environ(), "STREAM2CMD_COUNTER_FILE="+counterFile)
-	daemonCmd.Dir = moduleRoot
+	daemonCommand.Env = append(os.Environ(), "STREAM2CMD_COUNTER_FILE="+counterFile)
+	daemonCommand.Dir = moduleRoot
 
 	var daemonOutput strings.Builder
-	daemonCmd.Stdout = &daemonOutput
-	daemonCmd.Stderr = &daemonOutput
+	daemonCommand.Stdout = &daemonOutput
+	daemonCommand.Stderr = &daemonOutput
 
-	if err := daemonCmd.Start(); err != nil {
+	err = daemonCommand.Start()
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(func() {
-		if daemonCmd.Process != nil {
-			daemonCmd.Process.Kill()
+		if daemonCommand.Process != nil {
+			daemonCommand.Process.Kill()
 		}
 	})
 
@@ -91,7 +95,8 @@ func TestSlowStream(t *testing.T) {
 	// ── first burst (3 lines, 50ms apart — well within 200ms idle) ─
 
 	for i := 1; i <= 3; i++ {
-		if _, err := fmt.Fprintf(fifoFile, "line %d\n", i); err != nil {
+		_, err = fmt.Fprintf(fifoFile, "line %d\n", i)
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -105,7 +110,8 @@ func TestSlowStream(t *testing.T) {
 	// ── second burst (new command should restart at [1]) ───────────
 
 	for i := 4; i <= 6; i++ {
-		if _, err := fmt.Fprintf(fifoFile, "line %d\n", i); err != nil {
+		_, err = fmt.Fprintf(fifoFile, "line %d\n", i)
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -119,7 +125,8 @@ func TestSlowStream(t *testing.T) {
 	// ── third burst (new command should restart at [1] again) ──────
 
 	for i := 7; i <= 9; i++ {
-		if _, err := fmt.Fprintf(fifoFile, "line %d\n", i); err != nil {
+		_, err = fmt.Fprintf(fifoFile, "line %d\n", i)
+		if err != nil {
 			t.Fatal(err)
 		}
 
@@ -128,13 +135,15 @@ func TestSlowStream(t *testing.T) {
 
 	// ── close FIFO writer ──────────────────────────────────────────
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	// ── stop daemon ────────────────────────────────────────────────
 
-	if err := daemonCmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = daemonCommand.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,7 +152,7 @@ func TestSlowStream(t *testing.T) {
 	waitChannel := make(chan error, 1)
 
 	go func() {
-		waitChannel <- daemonCmd.Wait()
+		waitChannel <- daemonCommand.Wait()
 	}()
 
 	select {

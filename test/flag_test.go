@@ -18,11 +18,12 @@ func TestFlagTimePrefix(t *testing.T) {
 
 	fifoPath := filepath.Join(temporaryDirectory, "time-prefix-test.fifo")
 
-	if err := syscall.Mkfifo(fifoPath, 0666); err != nil {
+	err := syscall.Mkfifo(fifoPath, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	daemonCmd, daemonOutput := startDaemon(t, binary, []string{
+	daemonCommand, daemonOutput := startDaemon(t, binary, []string{
 		"--fifo", fifoPath,
 		"--cmd", collector,
 		"--idle", "200",
@@ -37,24 +38,27 @@ func TestFlagTimePrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := fmt.Fprintf(fifoFile, "hello\n"); err != nil {
+	_, err = fmt.Fprintf(fifoFile, "hello\n")
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	time.Sleep(100 * time.Millisecond)
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := daemonCmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = daemonCommand.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	waitChannel := make(chan error, 1)
 
 	go func() {
-		waitChannel <- daemonCmd.Wait()
+		waitChannel <- daemonCommand.Wait()
 	}()
 
 	select {
@@ -83,18 +87,20 @@ func TestFlagMaxLife(t *testing.T) {
 
 	fifoPath := filepath.Join(temporaryDirectory, "max-life-test.fifo")
 
-	if err := syscall.Mkfifo(fifoPath, 0666); err != nil {
+	err := syscall.Mkfifo(fifoPath, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	counterFile := filepath.Join(temporaryDirectory, "collector.counter")
 
-	if err := os.WriteFile(counterFile, []byte("0"), 0644); err != nil {
+	err = os.WriteFile(counterFile, []byte("0"), 0644)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Set idle high so max-life fires before idle timeout.
-	daemonCmd, daemonOutput := startDaemon(t, binary, []string{
+	daemonCommand, daemonOutput := startDaemon(t, binary, []string{
 		"--fifo", fifoPath,
 		"--cmd", collector,
 		"--idle", "10000",
@@ -111,25 +117,28 @@ func TestFlagMaxLife(t *testing.T) {
 
 	// Send lines slowly so max-life forces a restart between them.
 	for i := 1; i <= 3; i++ {
-		if _, err := fmt.Fprintf(fifoFile, "line %d\n", i); err != nil {
+		_, err = fmt.Fprintf(fifoFile, "line %d\n", i)
+		if err != nil {
 			t.Fatal(err)
 		}
 
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := daemonCmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = daemonCommand.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	waitChannel := make(chan error, 1)
 
 	go func() {
-		waitChannel <- daemonCmd.Wait()
+		waitChannel <- daemonCommand.Wait()
 	}()
 
 	select {
@@ -158,13 +167,14 @@ func TestCollectorSetsPrefix(t *testing.T) {
 
 	fifoPath := filepath.Join(temporaryDirectory, "collector-config-test.fifo")
 
-	if err := syscall.Mkfifo(fifoPath, 0666); err != nil {
+	err := syscall.Mkfifo(fifoPath, 0666)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	// NOTE: No --prefix flag — the collector sets "COL> " via
 	// --get-stream2cmd-config when STREAM2CMD_COLLECTOR_CONFIG=1.
-	daemonCmd, daemonOutput := startDaemon(t, binary, []string{
+	daemonCommand, daemonOutput := startDaemon(t, binary, []string{
 		"--fifo", fifoPath,
 		"--cmd", collector,
 		"--idle", "200",
@@ -178,24 +188,27 @@ func TestCollectorSetsPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := fmt.Fprintf(fifoFile, "hello\n"); err != nil {
+	_, err = fmt.Fprintf(fifoFile, "hello\n")
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	time.Sleep(100 * time.Millisecond)
 
-	if err := fifoFile.Close(); err != nil {
+	err = fifoFile.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := daemonCmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = daemonCommand.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	waitChannel := make(chan error, 1)
 
 	go func() {
-		waitChannel <- daemonCmd.Wait()
+		waitChannel <- daemonCommand.Wait()
 	}()
 
 	select {

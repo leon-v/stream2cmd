@@ -37,7 +37,7 @@ func main() {
 	Log.Out(Levels.Debug, "entering bridge loop")
 
 	for {
-		err = Bridge.Open(Daemon.Context)
+		err = Bridge.Open()
 
 		if handleBridgeError(err) {
 			return
@@ -59,7 +59,7 @@ func handleBridgeError(err error) bool {
 		return false
 	}
 
-	if err == Bridge.ErrShuttingDown {
+	if err == Daemon.ErrShuttingDown {
 		Log.Out(Levels.Notice, "shutting down")
 		return true
 	}

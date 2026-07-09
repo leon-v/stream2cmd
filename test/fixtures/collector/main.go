@@ -35,9 +35,12 @@ func main() {
 
 	collectorSeq := 1
 
-	if counterFile := os.Getenv("STREAM2CMD_COUNTER_FILE"); counterFile != "" {
-		if data, err := os.ReadFile(counterFile); err == nil {
-			if n, err := strconv.Atoi(string(data)); err == nil {
+	counterFile := os.Getenv("STREAM2CMD_COUNTER_FILE")
+	if counterFile != "" {
+		data, err := os.ReadFile(counterFile)
+		if err == nil {
+			n, err := strconv.Atoi(string(data))
+			if err == nil {
 				collectorSeq = n + 1
 			}
 		}
@@ -53,7 +56,8 @@ func main() {
 		fmt.Printf("[C%dL%d] %s\n", collectorSeq, lineNumber, scanner.Text())
 	}
 
-	if err := scanner.Err(); err != nil {
+	err := scanner.Err()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "collector: read error: %v\n", err)
 		os.Exit(1)
 	}
