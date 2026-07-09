@@ -9,89 +9,106 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 )
 
-const pollInterval = 50 * time.Millisecond
-
 // Bridge connects a FIFO to a subprocess, feeding lines from the pipe
 // into the command's stdin and decorating its stdout with a prefix.
-type Bridge struct {
-	ctx      context.Context
-	fr       *fifoReader
-	dl       *debugLogger
-	cmdParts []string
+type bridge struct {
+	daemonContext   context.Context
+	pollInterval    time.Duration
+	ErrShuttingDown error
 }
 
-var bridge Bridge
+var Bridge = bridge{
+	pollInterval:    50 * time.Millisecond,
+	ErrShuttingDown: errors.New("shutting down"),
+}
 
 // Open applies the total timeout, opens the FIFO (blocking until a writer
-// connects), initialises the debug logger, and parses the command.
-func (b *Bridge) Open(ctx context.Context, debug io.Writer) error {
-	if timeout := Flags.TimeoutMs.Value().(int); timeout > 0 {
+// connects), and parses the command.
+func (bridge *bridge) Open(daemonContext context.Context) error {
+	if daemonContext.Err() != nil {
+		return Bridge.ErrShuttingDown
+	}
+
+	timeout := Flags.TimeoutMs.Value().(int)
+	if timeout > 0 {
 		var cancel func()
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
+		daemonContext, cancel = context.WithTimeout(daemonContext, time.Duration(timeout)*time.Millisecond)
 		defer cancel()
 	}
 
-	fr, err := fifoReader{}.Open(ctx, Flags.FIFOPath.Value().(string))
-	if err != nil {
+	if err := Fifo.Open(daemonContext, Flags.FIFOPath.Value().(string)); err != nil {
 		return err
 	}
 
-	cmdParts := strings.Fields(Flags.Command.Value().(string))
-	if len(cmdParts) == 0 {
-		fr.close()
-		return fmt.Errorf("stream2cmd: empty command")
+	commandParts, err := Flags.ParseCommand(Flags.Command.Value().(string))
+	if err != nil {
+		Fifo.close()
+		return err
 	}
 
-	b.ctx = ctx
-	b.fr = fr
-	b.dl = debugLogger{}.New(debug)
-	b.cmdParts = cmdParts
+	bridge.daemonContext = daemonContext
+
+	Command.runContext = daemonContext
+	Command.commandParts = commandParts
+
+	idleWindow := time.Duration(Flags.IdleMs.Value().(int)) * time.Millisecond
+	Command.idleWindow = &idleWindow
+
+	maxLifeWindow := time.Duration(Flags.MaxLifeMs.Value().(int)) * time.Millisecond
+	Command.maxLifeWindow = &maxLifeWindow
 
 	return nil
 }
 
 // Run enters the read-spawn-feed loop. It blocks until the FIFO writer
 // closes permanently or an unrecoverable error occurs.
-func (b *Bridge) Run() error {
+func (bridge *bridge) Run() error {
 	for {
-		command.Tick()
 
-		line, err := b.fr.read(b.ctx, pollInterval)
+		// Check if daemon has cancelled before attempting read.
+		if bridge.daemonContext.Err() != nil {
+			Command.End()
+			return Bridge.ErrShuttingDown
+		}
 
+		// Send event to process command lifecycle
+		Command.Tick()
+
+		// Read a line from the FIFO.
+		// Will block until a writer is connected + line is available.
+		line, err := Fifo.read(bridge.daemonContext, Bridge.pollInterval)
+
+		// Check if daemon has cancelled after read.
 		if err != nil {
+
+			// If timeout, we can continue.
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				continue
 			}
 
+			// If EOF, end the command and return nil to exit the loop.
+			// TODO: We actually want to keep the command running for the next
 			if errors.Is(err, io.EOF) {
-				command.End()
+				Command.End()
 				return nil
 			}
 
 			return err
 		}
 
-		b.dl.data()
-
-		if err := command.Write(line); err != nil {
+		if err := Command.Write(line); err != nil {
 			return err
 		}
 	}
 }
 
 // Close drains any running command and closes the FIFO.
-func (b *Bridge) Close() {
-	command.End()
-
-	if b.fr != nil {
-		b.fr.close()
-		b.fr = nil
-	}
+func (bridge *bridge) Close() {
+	Command.End()
+	Fifo.close()
 }

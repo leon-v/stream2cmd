@@ -7,72 +7,65 @@
 package main
 
 import (
-	"context"
-	"errors"
-	"flag"
-	"fmt"
-	"io"
 	"os"
-	"time"
 )
 
 var version = Version
 
 func main() {
-	Flags.Register(flag.CommandLine)
-	flag.Parse()
 
-	if daemon.Dispatch() {
+	err := Flags.Init()
+	handleBridgeError(err)
+
+	handled, err := Daemon.Dispatch()
+	handleBridgeError(err)
+	if handled {
 		return
 	}
 
-	// Load defaults from the command binary if it supports --get-stream2cmd-config.
-	if err := Flags.Init(Flags.Command.Value().(string), flag.CommandLine); err != nil {
-		fmt.Fprintf(os.Stderr, "stream2cmd: %v\n", err)
-		os.Exit(1)
+	err = Flags.LoadCommand()
+	handleBridgeError(err)
+
+	err = Daemon.Daemonise()
+	if err == Daemon.ErrDaemonised {
+		handleBridgeError(err)
+
+		return
 	}
+	handleBridgeError(err)
 
-	daemon.Daemonise()
-
-	defer daemon.PidFile(Flags.FIFOPath.Value().(string))()
-
-	ctx, cancel := daemon.SignalContext()
-	defer cancel()
-
-	var debugWriter io.Writer
-	if Flags.Debug.Value().(bool) {
-		debugWriter = os.Stdout
-	}
+	Log.Out(Levels.Debug, "entering bridge loop")
 
 	for {
-		if err := bridge.Open(ctx, debugWriter); err != nil {
-			// Context cancellation or deadline expiry is the clean shutdown.
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-				fmt.Fprintln(os.Stderr, "stream2cmd: shutting down")
-				return
-			}
-			fmt.Fprintf(os.Stderr, "stream2cmd: %v\n", err)
-			// TODO: NEVER use Sleep and assume. ALWAYS use events or at least polling
-			time.Sleep(time.Second)
+		err = Bridge.Open(Daemon.Context)
 
-			continue
+		if handleBridgeError(err) {
+			return
 		}
 
-		err := bridge.Run()
-		bridge.Close()
+		err = Bridge.Run()
+		Bridge.Close()
 
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-				fmt.Fprintln(os.Stderr, "stream2cmd: shutting down")
-				return
-			}
-			fmt.Fprintf(os.Stderr, "stream2cmd: %v\n", err)
-			time.Sleep(time.Second)
-		}
-
-		if ctx.Err() != nil {
-			fmt.Fprintln(os.Stderr, "stream2cmd: shutting down")
+		if handleBridgeError(err) {
 			return
 		}
 	}
+}
+
+// handleBridgeError logs a bridge error. Returns true if the caller
+// should return (shutting down cleanly).
+func handleBridgeError(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if err == Bridge.ErrShuttingDown {
+		Log.Out(Levels.Notice, "shutting down")
+		return true
+	}
+
+	Log.Out(Levels.Error, "%v", err)
+	os.Exit(1)
+
+	return false
 }

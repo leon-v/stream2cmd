@@ -7,7 +7,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -17,87 +16,51 @@ import (
 	"time"
 )
 
-const cmdWindow = time.Second
-
-// linePrefixer wraps an io.Writer and prefixes each line written to it.
-type linePrefixer struct {
-	writer io.Writer
-	prefix string
-	buf    []byte
-}
-
-func (w *linePrefixer) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-
-	for {
-		i := bytes.IndexByte(w.buf, '\n')
-		if i < 0 {
-			break
-		}
-
-		line := w.buf[:i+1]
-		w.buf = w.buf[i+1:]
-
-		_, err := fmt.Fprintf(w.writer, "%s%s", w.prefix, line)
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	return len(p), nil
-}
-
-func (w *linePrefixer) Close() error {
-	if len(w.buf) > 0 {
-		_, err := fmt.Fprintf(w.writer, "%s%s\n", w.prefix, w.buf)
-		w.buf = nil
-
-		return err
-	}
-
-	return nil
-}
-
 // ── Command ────────────────────────────────────────────────────────────
 
 // Command manages the lifecycle of a single subprocess spawned per
 // burst: start, feed lines to stdin, and end when the idle window
 // expires or the FIFO writer disconnects.
-type Command struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	startedAt time.Time
-	dl        *debugLogger
+type command struct {
+	execCmd        *exec.Cmd
+	stdin          io.WriteCloser
+	startedAt      time.Time
+	sequenceNumber int // incremented each time a command starts
+	idleWindow     *time.Duration
+	maxLifeWindow  *time.Duration
+	// dl        *debugLogger
 
-	ctx      context.Context
-	cmdParts []string
+	runContext   context.Context
+	commandParts []string
 }
 
-var command Command
-
-// Start spawns the subprocess, wires up stdin and stdout prefixing,
-// logs the start via the debug logger, and records the start time.
-func (c *Command) Start(ctx context.Context, dl *debugLogger, cmdParts []string, lineTime time.Time) error {
-	c.ctx = ctx
-	c.dl = dl
-	c.cmdParts = cmdParts
-
-	return c.start(ctx, dl, cmdParts, lineTime)
-}
+var Command command
 
 // Alive reports whether a command is currently running.
-func (c *Command) Alive() bool {
-	return c.cmd != nil
+func (command *command) Alive() bool {
+	return command.execCmd != nil
 }
 
 // Tick signals a poll-interval tick. If the command is alive and its
 // idle window has expired, the command ends itself. Returns true if
 // the command was ended by this tick.
-func (c *Command) Tick() bool {
-	if c.Alive() && time.Since(c.startedAt) > cmdWindow {
-		c.End()
+func (command *command) Tick() bool {
+	if command.Alive() {
+		elapsed := time.Since(command.startedAt)
 
-		return true
+		if *command.maxLifeWindow > 0 && elapsed > *command.maxLifeWindow {
+			Log.Out(Levels.Debug, "max life (%s) exceeded — ending command %d", *command.maxLifeWindow, command.sequenceNumber)
+			command.End()
+
+			return true
+		}
+
+		if elapsed > *command.idleWindow {
+			Log.Out(Levels.Debug, "idle timeout (%s) — ending command %d", *command.idleWindow, command.sequenceNumber)
+			command.End()
+
+			return true
+		}
 	}
 
 	return false
@@ -105,63 +68,68 @@ func (c *Command) Tick() bool {
 
 // Write feeds a line to the command's stdin. If no command is alive,
 // it starts one first using the stored context, logger, and parts.
-func (c *Command) Write(line fifoLine) error {
-	if !c.Alive() {
-		if err := c.start(c.ctx, c.dl, c.cmdParts, line.Time); err != nil {
+func (command *command) Write(line fifoLine) error {
+	if !command.Alive() {
+		if err := command.start(command.runContext, command.commandParts, line.Time); err != nil {
 			return err
 		}
 	}
 
-	_, _ = io.WriteString(c.stdin, line.Text+"\n")
+	if prefix := Flags.Prefix.Value().(string); prefix != "" {
+		line.Text = prefix + line.Text
+	}
+
+	if Flags.TimePrefix.Value().(bool) {
+		line.Text = fmt.Sprintf("%d %s", line.Time.UnixMicro(), line.Text)
+	}
+
+	_, _ = io.WriteString(command.stdin, line.Text+"\n")
+
+	Log.Out(Levels.Debug, "--> %s", line.Text)
 
 	return nil
 }
 
 // start is the internal spawn without storing config (caller has
-// already set ctx, dl, cmdParts on the struct).
-func (c *Command) start(ctx context.Context, dl *debugLogger, cmdParts []string, lineTime time.Time) error {
-	c.cmd = exec.CommandContext(ctx, cmdParts[0], cmdParts[1:]...)
+// already set runContext, dl, commandParts on the struct).
+func (command *command) start(runContext context.Context, commandParts []string, lineTime time.Time) error {
+	command.execCmd = exec.CommandContext(runContext, commandParts[0], commandParts[1:]...)
 
-	stdin, err := c.cmd.StdinPipe()
+	stdin, err := command.execCmd.StdinPipe()
 	if err != nil {
-		return err
+		return fmt.Errorf("stream2cmd: cannot create stdin pipe for %s: %w", strings.Join(commandParts, " "), err)
 	}
-	c.stdin = stdin
+	command.stdin = stdin
 
-	prefix := Flags.Prefix.Value().(string)
-	if Flags.TimePrefix.Value().(bool) {
-		prefix = fmt.Sprintf("%d ", lineTime.UnixMicro())
-	}
+	command.sequenceNumber++
 
-	c.cmd.Stdout = &linePrefixer{writer: os.Stdout, prefix: prefix}
-	c.cmd.Stderr = os.Stderr
+	command.execCmd.Stdout = os.Stdout
+	command.execCmd.Stderr = os.Stderr
 
-	if err := c.cmd.Start(); err != nil {
-		c.stdin.Close()
+	if err := command.execCmd.Start(); err != nil {
+		command.stdin.Close()
 
-		return err
+		return fmt.Errorf("stream2cmd: cannot start command %s: %w", strings.Join(commandParts, " "), err)
 	}
 
-	c.startedAt = time.Now()
-	c.dl.cmdStart(strings.Join(cmdParts, " "))
+	command.startedAt = time.Now()
+	Log.Out(Levels.Debug, "start of command %d", command.sequenceNumber)
 
 	return nil
 }
 
 // End closes stdin, waits for the subprocess to exit, and logs the
 // end via the debug logger.
-func (c *Command) End() {
-	if c.dl != nil {
-		c.dl.cmdEnd()
+func (command *command) End() {
+	Log.Out(Levels.Debug, "end of command %d", command.sequenceNumber)
+
+	if command.stdin != nil {
+		command.stdin.Close()
+	}
+	if command.execCmd != nil {
+		_ = command.execCmd.Wait()
 	}
 
-	if c.stdin != nil {
-		c.stdin.Close()
-	}
-	if c.cmd != nil {
-		_ = c.cmd.Wait()
-	}
-
-	c.cmd = nil
-	c.stdin = nil
+	command.execCmd = nil
+	command.stdin = nil
 }

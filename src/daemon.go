@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,21 +20,44 @@ import (
 
 // Daemon manages the process lifecycle: PID files, instance listing,
 // and /proc introspection.
-type Daemon struct{}
+type daemon struct {
+	Context       context.Context
+	cancel        context.CancelFunc
+	pidFilePath   string // set by Daemonise, cleaned up at process exit
+	ErrDaemonised error
+}
 
-var daemon Daemon
+var Daemon = daemon{
+	ErrDaemonised: fmt.Errorf("daemon started"),
+}
 
-// PidPath returns a predictable PID file path derived from the FIFO path.
-func (Daemon) PidPath(fifoPath string) string {
-	h := sha256.Sum256([]byte(fifoPath))
-	return fmt.Sprintf("/tmp/stream2cmd-%s.pid", hex.EncodeToString(h[:8]))
+// PidPath returns a predictable PID file path derived from Flags.FIFOPath.
+func (daemon) PidPath() string {
+	hash := sha256.Sum256([]byte(Flags.FIFOPath.Value().(string)))
+	return fmt.Sprintf("/tmp/stream2cmd-%s.pid", hex.EncodeToString(hash[:8]))
+}
+
+// pidFileValue extracts a named flag value from the JSON metadata embedded in a
+// PID file. Returns nil if the file is too short, unparseable, or the key is missing.
+func (daemon) pidFileValue(contents []byte, key string) *string {
+	if lines := strings.SplitN(string(contents), "\n", 3); len(lines) >= 3 {
+		var values map[string]any
+
+		if err := json.Unmarshal([]byte(lines[1]), &values); err == nil {
+			if v, ok := values[key].(string); ok {
+				return &v
+			}
+		}
+	}
+
+	return nil
 }
 
 // ListInstances prints all running stream2cmd daemons by scanning PID files.
-func (d Daemon) ListInstances() {
+func (daemon) ListInstances() {
 	pidFiles, err := filepath.Glob("/tmp/stream2cmd-*.pid")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "stream2cmd: failed to list PID files: %v\n", err)
+		Log.Out(Levels.Error, "failed to list PID files: %v", err)
 		os.Exit(1)
 	}
 
@@ -45,141 +69,128 @@ func (d Daemon) ListInstances() {
 	fmt.Printf("%-8s %-32s %s\n", "PID", "FIFO", "COMMAND")
 
 	for _, pidFile := range pidFiles {
-		data, err := os.ReadFile(pidFile)
+		fileContents, err := os.ReadFile(pidFile)
 		if err != nil {
 			continue
 		}
 
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		processID, err := strconv.Atoi(strings.TrimSpace(string(fileContents)))
 		if err != nil {
 			continue
 		}
 
 		// Check if the process is still alive.
-		proc, err := os.FindProcess(pid)
-		if err != nil || proc.Signal(syscall.Signal(0)) != nil {
+		process, err := os.FindProcess(processID)
+		if err != nil || process.Signal(syscall.Signal(0)) != nil {
 			os.Remove(pidFile)
 
 			continue
 		}
 
-		fifoPath, command := d.ReadProcCmdline(pid)
-		fmt.Printf("%-8d %-32s %s\n", pid, fifoPath, command)
-	}
-}
-
-// ReadProcCmdline extracts --fifo and --cmd values from a process's cmdline.
-func (Daemon) ReadProcCmdline(pid int) (fifoPath string, command string) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return "?", "?"
-	}
-
-	parts := strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
-
-	for i, part := range parts {
-		switch part {
-		case "--fifo":
-			if i+1 < len(parts) {
-				fifoPath = parts[i+1]
-			}
-		case "--cmd":
-			if i+1 < len(parts) {
-				command = parts[i+1]
-			}
+		def := "?"
+		fifoPath := Daemon.pidFileValue(fileContents, "fifo")
+		if fifoPath == nil {
+			fifoPath = &def
 		}
-	}
 
-	return
+		command := Daemon.pidFileValue(fileContents, "cmd")
+		if command == nil {
+			command = &def
+		}
+
+		fmt.Printf("%-8d %-32s %s\n", processID, *fifoPath, *command)
+	}
 }
 
 // Dispatch handles early-exit flags (--version, --ls, --end).
-// Returns true if a flag was handled and the caller should exit.
-func (Daemon) Dispatch() bool {
+// Returns handled=true and an error (nil on success).
+func (daemon) Dispatch() (handled bool, err error) {
+
 	if Flags.V.Value().(bool) || Flags.Version.Value().(bool) {
 		fmt.Println(version)
 
-		return true
+		return true, nil
 	}
 
 	if Flags.LS.Value().(bool) || Flags.List.Value().(bool) {
-		daemon.ListInstances()
+		Daemon.ListInstances()
 
-		return true
+		return true, nil
 	}
 
 	if Flags.End.Value().(bool) {
-		pidFile := daemon.PidPath(Flags.FIFOPath.Value().(string))
-		data, err := os.ReadFile(pidFile)
+		pidFilePath := Daemon.PidPath()
+		pidFileContents, err := os.ReadFile(pidFilePath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "stream2cmd: no running instance found for %s\n", Flags.FIFOPath.Value().(string))
-			os.Exit(1)
+			return true, fmt.Errorf("no running instance found for %s", Flags.FIFOPath.Value().(string))
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		processID, err := strconv.Atoi(strings.SplitN(string(pidFileContents), "\n", 2)[0])
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "stream2cmd: invalid PID file: %s\n", err)
-			os.Exit(1)
+			return true, fmt.Errorf("invalid PID file: %s", err)
 		}
-		proc, err := os.FindProcess(pid)
+		process, err := os.FindProcess(processID)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "stream2cmd: process not found: %d\n", pid)
-			os.Exit(1)
+			return true, fmt.Errorf("process not found: %d", processID)
 		}
-		if err := proc.Signal(syscall.SIGTERM); err != nil {
-			fmt.Fprintf(os.Stderr, "stream2cmd: signal failed: %s\n", err)
-			os.Exit(1)
+		if err := process.Signal(syscall.SIGTERM); err != nil {
+			return true, fmt.Errorf("signal failed: %s", err)
 		}
-		os.Remove(pidFile)
-		fmt.Fprintf(os.Stderr, "stream2cmd: sent SIGTERM to %d\n", pid)
+		os.Remove(pidFilePath)
+		Log.Out(Levels.Notice, "sent SIGTERM to %d", processID)
 
-		return true
+		return true, nil
 	}
 
-	return false
+	return false, nil
 }
 
-// Daemonise re-executes the process with STREAM2CMD_DAEMON=1 in a new
-// session if --daemon/-d was requested and we are not already the child.
-func (Daemon) Daemonise() {
+func (daemon *daemon) Daemonise() error {
 	if (Flags.D.Value().(bool) || Flags.Daemon.Value().(bool)) && os.Getenv("STREAM2CMD_DAEMON") != "1" {
-		cmd := exec.Command(os.Args[0], os.Args[1:]...)
-		cmd.Env = append(os.Environ(), "STREAM2CMD_DAEMON=1")
-		cmd.Stdin = nil
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if err := cmd.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "stream2cmd: daemonise failed: %v\n", err)
-			os.Exit(1)
+		daemonCommand := exec.Command(os.Args[0], os.Args[1:]...)
+		daemonCommand.Env = append(os.Environ(), "STREAM2CMD_DAEMON=1")
+		daemonCommand.Stdin = nil
+		daemonCommand.Stdout = os.Stdout
+		daemonCommand.Stderr = os.Stderr
+		daemonCommand.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := daemonCommand.Start(); err != nil {
+			return fmt.Errorf("daemonise failed: %w", err)
 		}
-		fmt.Fprintf(os.Stderr, "stream2cmd: daemon started (PID %d)\n", cmd.Process.Pid)
-		os.Exit(0)
-	}
-}
+		Log.Out(Levels.Notice, "daemon started (PID %d)", daemonCommand.Process.Pid)
 
-// PidFile writes the PID file for the given fifoPath and returns a
-// cleanup function the caller should defer.
-func (Daemon) PidFile(fifoPath string) func() {
-	pidFile := daemon.PidPath(fifoPath)
-	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0644); err != nil {
-		fmt.Fprintf(os.Stderr, "stream2cmd: failed to write PID file: %s\n", err)
-		os.Exit(1)
+		return daemon.ErrDaemonised
 	}
 
-	return func() { os.Remove(pidFile) }
-}
+	daemon.pidFilePath = Daemon.PidPath()
 
-// SignalContext returns a context that is cancelled on SIGINT or SIGTERM.
-func (Daemon) SignalContext() (context.Context, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
+	values := make(map[string]any, len(Flags.Array()))
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	for _, flag := range Flags.Array() {
+		values[flag.CLI] = flag.Value()
+	}
+
+	jsonData, _ := json.Marshal(values)
+
+	contents := fmt.Sprintf("%d\n%s\n", os.Getpid(), jsonData)
+
+	if err := os.WriteFile(daemon.pidFilePath, []byte(contents), 0644); err != nil {
+		return fmt.Errorf("failed to write PID file: %w", err)
+	}
+
+	daemon.Context, daemon.cancel = context.WithCancel(context.Background())
+
+	signalChannel := make(chan os.Signal, 1)
+	signal.Notify(signalChannel, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		<-sigCh
-		cancel()
+		<-signalChannel
+		daemon.cancel()
 	}()
 
-	return ctx, cancel
+	context.AfterFunc(daemon.Context, func() {
+		Log.Out(Levels.Debug, "removing pid file %s", daemon.pidFilePath)
+
+		os.Remove(daemon.pidFilePath)
+	})
+
+	return nil
 }

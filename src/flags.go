@@ -6,62 +6,27 @@
 // All functions must be a member of an appropriate struct within each file so they are referenced as `Type.Function()`
 package main
 
+// TODO: 
+
 import (
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os/exec"
 	"strings"
+	"unsafe"
 )
-
-// ── flag definition ───────────────────────────────────────────────────-
-//
-// Flag holds a single CLI flag's definition, its parsed value, and whether
-// it can be overridden by --get-stream2cmd-config.
-
-type Flag struct {
-	CLI     string
-	Remote  bool
-	Desc    string
-	Default any
-	ptr     any // *string, *int, or *bool — set by Register, written by flag.Parse()
-}
-
-// Value dereferences ptr and returns the current parsed value.
-func (f *Flag) Value() any {
-	switch p := f.ptr.(type) {
-	case *string:
-		return *p
-	case *int:
-		return *p
-	case *bool:
-		return *p
-	}
-	return nil
-}
-
-// SetJSON unmarshals raw JSON into the flag's underlying pointer.
-func (f *Flag) SetJSON(raw json.RawMessage) error {
-	switch p := f.ptr.(type) {
-	case *string:
-		return json.Unmarshal(raw, p)
-	case *int:
-		return json.Unmarshal(raw, p)
-	case *bool:
-		return json.Unmarshal(raw, p)
-	}
-	return nil
-}
 
 // ── Flags ──────────────────────────────────────────────────────────────
 
 // Flags holds every stream2cmd flag.  This var block is the ONLY place any
 // flag is declared.
-type flagsStruct struct {
+type flags struct {
 	FIFOPath   Flag
 	Command    Flag
 	Prefix     Flag
 	IdleMs     Flag
+	MaxLifeMs  Flag
 	TimeoutMs  Flag
 	TimePrefix Flag
 	D          Flag
@@ -72,92 +37,239 @@ type flagsStruct struct {
 	End        Flag
 	V          Flag
 	Version    Flag
+	flagSet    *flag.FlagSet // cached after Load()
+	array      []*Flag       // cached after first Array() call
 }
 
-var Flags = flagsStruct{
-	FIFOPath:   Flag{CLI: "fifo", Default: "", Desc: "Path to the FIFO (named pipe) to read from"},
-	Command:    Flag{CLI: "cmd", Default: "", Desc: "Command to execute when data arrives (stdin is piped)"},
-	Prefix:     Flag{CLI: "prefix", Default: "", Desc: "Prefix each line of the command's stdout with this string", Remote: true},
-	IdleMs:     Flag{CLI: "idle", Default: 1, Desc: "Idle timeout in milliseconds before closing stdin", Remote: true},
-	TimeoutMs:  Flag{CLI: "timeout", Default: 0, Desc: "Total timeout in milliseconds before the process exits", Remote: true},
-	TimePrefix: Flag{CLI: "time-prefix", Default: false, Desc: "Prefix each line with the burst start Unix microsecond timestamp", Remote: true},
-	D:          Flag{CLI: "d", Default: false, Desc: "Run as a daemon (background process)"},
-	Daemon:     Flag{CLI: "daemon", Default: false, Desc: "Run as a daemon (background process)"},
-	Debug:      Flag{CLI: "debug", Default: false, Desc: "Enable debug logging to stdout"},
-	LS:         Flag{CLI: "ls", Default: false, Desc: "List all running stream2cmd instances"},
-	List:       Flag{CLI: "list", Default: false, Desc: "List all running stream2cmd instances"},
-	End:        Flag{CLI: "end", Default: false, Desc: "Stop a running stream2cmd instance watching the given FIFO"},
-	V:          Flag{CLI: "v", Default: false, Desc: "Print version and exit"},
-	Version:    Flag{CLI: "version", Default: false, Desc: "Print version and exit"},
+var Flags = flags{
+	FIFOPath: Flag{
+		CLI:     "fifo",
+		Short:   "f",
+		Default: "",
+		Desc:    "Path to the FIFO (named pipe) to read from",
+	},
+	Command: Flag{
+		CLI:     "cmd",
+		Short:   "c",
+		Default: "",
+		Desc:    "Command to execute when data arrives (stdin is piped)",
+	},
+	Prefix: Flag{
+		CLI:     "prefix",
+		Short:   "p",
+		Default: "",
+		Desc:    "Prefix each line of the command's stdout with this string",
+		Remote:  true,
+	},
+	IdleMs: Flag{
+		CLI:     "idle",
+		Short:   "i",
+		Default: 1,
+		Desc:    "Idle timeout in ms before closing the command's stdin",
+		Remote:  true,
+	},
+	MaxLifeMs: Flag{
+		CLI:     "max-life",
+		Short:   "m",
+		Default: 0,
+		Desc:    "Max command lifetime in ms before forcing a restart (0 = off)",
+	},
+	TimeoutMs: Flag{
+		CLI:     "timeout",
+		Short:   "t",
+		Default: 0,
+		Desc:    "Total timeout in milliseconds before the process exits",
+		Remote:  true,
+	},
+	TimePrefix: Flag{
+		CLI:     "time-prefix",
+		Default: false,
+		Desc:    "Prefix each line with the burst start Unix microsecond timestamp",
+		Remote:  true,
+	},
+	D: Flag{
+		CLI:     "d",
+		Default: false,
+		Desc:    "Run as a daemon (background process)",
+	},
+	Daemon: Flag{
+		CLI:     "daemon",
+		Short:   "d",
+		Default: false,
+		Desc:    "Run as a daemon (background process)",
+	},
+	Debug: Flag{
+		CLI:     "debug",
+		Default: "",
+		Desc:    "Log level (emergency, alert, critical, error, warning, notice, info, debug)",
+	},
+	LS: Flag{
+		CLI:     "ls",
+		Default: false,
+		Desc:    "List all running stream2cmd instances",
+	},
+	List: Flag{
+		CLI:     "list",
+		Short:   "l",
+		Default: false,
+		Desc:    "List all running stream2cmd instances",
+	},
+	End: Flag{
+		CLI:     "end",
+		Short:   "e",
+		Default: false,
+		Desc:    "Stop a running stream2cmd instance watching the given FIFO",
+	},
+	V: Flag{
+		CLI:     "v",
+		Default: false,
+		Desc:    "Print version and exit",
+	},
+	Version: Flag{
+		CLI:     "version",
+		Short:   "v",
+		Default: false,
+		Desc:    "Print version and exit",
+	},
 }
 
 // Array returns every flag so callers can iterate without reflection.
-func (s *flagsStruct) Array() []*Flag {
-	return []*Flag{
-		&s.FIFOPath, &s.Command, &s.Prefix, &s.IdleMs, &s.TimeoutMs,
-		&s.TimePrefix, &s.D, &s.Daemon, &s.Debug,
-		&s.LS, &s.List, &s.End, &s.V, &s.Version,
+// The result is cached after the first call.
+func (flagSet *flags) Array() []*Flag {
+	if flagSet.array != nil {
+		return flagSet.array
 	}
+
+	basePointer := unsafe.Pointer(flagSet)
+	stepSize := unsafe.Sizeof(Flag{})
+	numberOfFlags := int(unsafe.Offsetof(flagSet.flagSet) / stepSize)
+
+	flags := make([]*Flag, numberOfFlags)
+
+	for i := range numberOfFlags {
+		flagPointer := (*Flag)(unsafe.Add(basePointer, uintptr(i)*stepSize))
+		flags[i] = flagPointer
+	}
+
+	flagSet.array = flags
+
+	return flags
+}
+
+// Get returns the Flag with the given CLI name, or nil.
+func (flagSet *flags) Get(name string) *Flag {
+	for _, flag := range flagSet.Array() {
+		if flag.CLI == name {
+			return flag
+		}
+	}
+
+	return nil
 }
 
 // Register binds every flag to the given FlagSet.
-func (s *flagsStruct) Register(fs *flag.FlagSet) {
-	for _, f := range s.Array() {
-		switch def := f.Default.(type) {
+func (flagSet *flags) Register(givenFlagSet *flag.FlagSet) {
+	for _, flag := range flagSet.Array() {
+		switch defaultValue := flag.Default.(type) {
 		case string:
-			p := new(string)
-			*p = def
-			f.ptr = p
-			fs.StringVar(p, f.CLI, def, f.Desc)
+			pointer := new(string)
+			*pointer = defaultValue
+			flag.ptr = pointer
+			givenFlagSet.StringVar(pointer, flag.CLI, defaultValue, flag.Desc)
+			if flag.Short != "" {
+				givenFlagSet.StringVar(pointer, flag.Short, defaultValue, flag.Desc)
+			}
 		case int:
-			p := new(int)
-			*p = def
-			f.ptr = p
-			fs.IntVar(p, f.CLI, def, f.Desc)
+			pointer := new(int)
+			*pointer = defaultValue
+			flag.ptr = pointer
+			givenFlagSet.IntVar(pointer, flag.CLI, defaultValue, flag.Desc)
+			if flag.Short != "" {
+				givenFlagSet.IntVar(pointer, flag.Short, defaultValue, flag.Desc)
+			}
 		case bool:
-			p := new(bool)
-			*p = def
-			f.ptr = p
-			fs.BoolVar(p, f.CLI, def, f.Desc)
+			pointer := new(bool)
+			*pointer = defaultValue
+			flag.ptr = pointer
+			givenFlagSet.BoolVar(pointer, flag.CLI, defaultValue, flag.Desc)
+			if flag.Short != "" {
+				givenFlagSet.BoolVar(pointer, flag.Short, defaultValue, flag.Desc)
+			}
 		}
 	}
 }
 
 // ── remote config ──────────────────────────────────────────────────────
 
-// Init parses cmd to extract the binary name, runs
-// bin --get-stream2cmd-config, and applies returned values for any
-// remote-controllable flag the user did not explicitly set.
-func (s *flagsStruct) Init(cmd string, fs *flag.FlagSet) error {
-	parts, err := s.ParseCommand(cmd)
+// Init registers all flags, parses os.Args, then loads remote config from
+// the command binary if it supports --get-stream2cmd-config.
+func (flagSet *flags) Init() error {
+	flagSet.Register(flag.CommandLine)
+	flag.Parse()
+	flagSet.flagSet = flag.CommandLine
+
+	return nil
+}
+
+// LoadCommand parses the --cmd value, verifies the binary exists, then
+// fetches and applies remote config (--get-stream2cmd-config) if supported.
+// Must be called after Dispatch so dispatch-only flags (--end, --ls, --version)
+// are handled first.
+func (flagSet *flags) LoadCommand() error {
+	commandParts, err := flagSet.ParseCommand(flagSet.Command.Value().(string))
 	if err != nil {
 		return err
 	}
-	bin := parts[0]
+	binary := commandParts[0]
 
-	// TODO: Check that the `--get-stream2cmd-config` exists using `--help` before attempting.
+	Log.Out(Levels.Debug, "command binary %q", binary)
 
-	out, err := exec.Command(bin, "--get-stream2cmd-config").Output()
-	if err != nil {
+	// Verify the binary exists and is executable before running anything.
+	if _, err := exec.LookPath(binary); err != nil {
+		Log.Out(Levels.Debug, "binary not found: %v", err)
 		return nil
 	}
 
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(out, &raw); err != nil {
+	Log.Out(Levels.Debug, "binary found")
+
+	// Only attempt --get-stream2cmd-config if --help lists it, so we never
+	// risk running a command that treats the flag as a filename.
+	help, err := exec.Command(binary, "--help").Output()
+	if err != nil {
+		Log.Out(Levels.Debug, "--help failed: %v", err)
+		return nil
+	}
+	if !strings.Contains(string(help), "get-stream2cmd-config") {
+		Log.Out(Levels.Debug, "--get-stream2cmd-config not listed in --help, skipping")
+		return nil
+	}
+
+	Log.Out(Levels.Debug, "--get-stream2cmd-config supported, fetching config")
+
+	configOutput, err := exec.Command(binary, "--get-stream2cmd-config").Output()
+	if err != nil {
+		Log.Out(Levels.Debug, "fetch failed: %v", err)
+		return nil
+	}
+
+	var rawConfig map[string]json.RawMessage
+	if err := json.Unmarshal(configOutput, &rawConfig); err != nil {
+		Log.Out(Levels.Debug, "config not valid JSON: %v", err)
 		return nil
 	}
 
 	explicit := make(map[string]bool)
-	fs.Visit(func(fl *flag.Flag) {
-		explicit[fl.Name] = true
+	flagSet.flagSet.Visit(func(flag *flag.Flag) {
+		explicit[flag.Name] = true
 	})
 
-	for _, f := range s.Array() {
-		if !f.Remote || explicit[f.CLI] {
+	for _, flag := range flagSet.Array() {
+		if !flag.Remote || explicit[flag.CLI] {
 			continue
 		}
-		if val, ok := raw[f.CLI]; ok {
-			f.SetJSON(val)
+		if value, ok := rawConfig[flag.CLI]; ok {
+			flag.SetJSON(value)
+			Log.Out(Levels.Debug, "applied remote config %s", flag.CLI)
 		}
 	}
 
@@ -165,9 +277,9 @@ func (s *flagsStruct) Init(cmd string, fs *flag.FlagSet) error {
 }
 
 // Usage returns the usage string.
-func (s *flagsStruct) Usage() string {
+func (flagSet *flags) Usage() string {
 	return fmt.Sprintf(strings.Join([]string{
-		"Usage: stream2cmd --fifo <path> --cmd <command> [--idle <ms>] [--timeout <ms>] [--prefix <str>] [--time-prefix] [--debug] [-d|--daemon]",
+		"Usage: stream2cmd --fifo <path> --cmd <command> [--idle <ms>] [--max-life <ms>] [--timeout <ms>] [--prefix <str>] [--time-prefix] [--debug <level>] [-d|--daemon]",
 		"       stream2cmd --fifo <path> --end",
 		"       stream2cmd --ls|--list",
 		"       stream2cmd -v|--version",
@@ -176,11 +288,51 @@ func (s *flagsStruct) Usage() string {
 
 // ParseCommand splits a command string into parts, handling basic
 // whitespace splitting. Returns an error if the command is empty.
-func (s *flagsStruct) ParseCommand(cmd string) ([]string, error) {
-	parts := strings.Fields(cmd)
-	if len(parts) == 0 {
+func (flagSet *flags) ParseCommand(commandString string) ([]string, error) {
+	commandParts := strings.Fields(commandString)
+	if len(commandParts) == 0 {
 		return nil, fmt.Errorf("stream2cmd: empty command")
 	}
 
-	return parts, nil
+	return commandParts, nil
+}
+
+// ── flag definition ───────────────────────────────────────────────────-
+//
+// Flag holds a single CLI flag's definition, its parsed value, and whether
+// it can be overridden by --get-stream2cmd-config.
+
+type Flag struct {
+	CLI     string
+	Short   string
+	Remote  bool
+	Desc    string
+	Default any
+	ptr     any // *string, *int, or *bool — set by Register, written by flag.Parse()
+}
+
+// Value dereferences ptr and returns the current parsed value.
+func (flag *Flag) Value() any {
+	switch pointer := flag.ptr.(type) {
+	case *string:
+		return *pointer
+	case *int:
+		return *pointer
+	case *bool:
+		return *pointer
+	}
+	return nil
+}
+
+// SetJSON unmarshals raw JSON into the flag's underlying pointer.
+func (flag *Flag) SetJSON(rawConfig json.RawMessage) error {
+	switch pointer := flag.ptr.(type) {
+	case *string:
+		return json.Unmarshal(rawConfig, pointer)
+	case *int:
+		return json.Unmarshal(rawConfig, pointer)
+	case *bool:
+		return json.Unmarshal(rawConfig, pointer)
+	}
+	return nil
 }

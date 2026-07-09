@@ -25,90 +25,124 @@ type fifoLine struct {
 	Time time.Time
 }
 
-// fifoReader wraps a named pipe with a buffered background line scanner.
-type fifoReader struct {
-	file    *os.File      // open FIFO file descriptor
-	lineCh  chan fifoLine // buffered channel of scanned lines
-	scanErr error         // set when the background scanner exits
+// fifo wraps a named pipe with a buffered background line scanner.
+type fifo struct {
+	file     *os.File
+	lineCh   chan fifoLine
+	scanErr  error
+	Sequence int
 }
 
-// open ensures path is a FIFO (creating it if needed), blocks until a
+// Fifo is the public FIFO instance.
+var Fifo fifo
+
+// Open ensures path is a FIFO (creating it if needed), blocks until a
 // writer connects, and starts a background line scanner.
-func (fifoReader) Open(ctx context.Context, path string) (*fifoReader, error) {
-	info, err := os.Stat(path)
+func (f *fifo) Open(runContext context.Context, path string) error {
+	fileInfo, err := os.Stat(path)
 	if err != nil && !os.IsNotExist(err) {
-		return nil, err
+		return fmt.Errorf("stream2cmd: cannot stat FIFO %s: %w", path, err)
 	}
 
 	// If something exists at path but isn't a FIFO, move it aside.
-	if err == nil && info.Mode()&os.ModeNamedPipe == 0 {
+	if err == nil && fileInfo.Mode()&os.ModeNamedPipe == 0 {
 		if err := os.Rename(path, path+".old"); err != nil {
-			return nil, fmt.Errorf("failed to rename %s: %w", path, err)
+			return fmt.Errorf("failed to rename %s: %w", path, err)
 		}
 
 		err = os.ErrNotExist
 	}
 
+	// Close any previous open.
+	if f.file != nil {
+		f.file.Close()
+	}
+
 	// Create the FIFO with world-readable permissions.
 	if os.IsNotExist(err) {
-		mask := syscall.Umask(0)
+		umask := syscall.Umask(0)
 		err = syscall.Mkfifo(path, 0666)
-		syscall.Umask(mask)
+		syscall.Umask(umask)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("stream2cmd: cannot create FIFO %s: %w", path, err)
 		}
 	}
 
-	// Block in the kernel until a writer opens the other end.
-	f, err := os.OpenFile(path, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
+	// Block in the kernel until a writer connects, but use a goroutine so
+	// context cancellation (SIGTERM) can interrupt the wait.
+	type openResult struct {
+		file *os.File
+		err  error
 	}
 
-	scanner := bufio.NewScanner(f)
+	var fifoFile *os.File
+
+	openCh := make(chan openResult, 1)
+
+	go func() {
+		f, err := os.OpenFile(path, os.O_RDONLY, 0)
+		openCh <- openResult{f, err}
+	}()
+
+	select {
+	case <-runContext.Done():
+		return runContext.Err()
+	case result := <-openCh:
+		if result.err != nil {
+			return fmt.Errorf("stream2cmd: cannot open FIFO %s: %w", path, result.err)
+		}
+
+		fifoFile = result.file
+	}
+
+	f.file = fifoFile
+	f.lineCh = make(chan fifoLine, 256)
+	f.Sequence++
+	f.scanErr = nil
+
+	scanner := bufio.NewScanner(f.file)
 	scanner.Buffer(make([]byte, maxLineLen), maxLineLen)
 
-	fr := &fifoReader{
-		file:   f,
-		lineCh: make(chan fifoLine, 256),
-	}
+	Log.Out(Levels.Debug, "opened FIFO %s (reader, seq=%d)", path, f.Sequence)
 
 	// Background goroutine drains the FIFO line by line, capturing the
 	// arrival time of each line as it comes off the pipe.
 	go func() {
 		for scanner.Scan() {
-			fr.lineCh <- fifoLine{
+			f.lineCh <- fifoLine{
 				Text: scanner.Text(),
 				Time: time.Now(),
 			}
 		}
 
-		fr.scanErr = scanner.Err()
-		close(fr.lineCh)
+		f.scanErr = scanner.Err()
+		close(f.lineCh)
 	}()
 
-	return fr, nil
+	return nil
 }
 
 // read returns the next line from the FIFO. It blocks until a line
 // arrives, the context is cancelled, or the timeout expires. A zero
 // timeout means wait indefinitely. It returns io.EOF when the FIFO
 // writer closes permanently.
-func (r *fifoReader) read(ctx context.Context, timeout time.Duration) (fifoLine, error) {
+func (reader *fifo) read(runContext context.Context, timeout time.Duration) (fifoLine, error) {
 	if timeout <= 0 {
 		select {
-		case <-ctx.Done():
-			return fifoLine{}, ctx.Err()
-		case l, ok := <-r.lineCh:
+		case <-runContext.Done():
+			return fifoLine{}, runContext.Err()
+		case line, ok := <-reader.lineCh:
 			if !ok {
-				if r.scanErr != nil {
-					return fifoLine{}, r.scanErr
+				if reader.scanErr != nil {
+					return fifoLine{}, fmt.Errorf("stream2cmd: FIFO read error: %w", reader.scanErr)
 				}
 
 				return fifoLine{}, io.EOF
 			}
 
-			return l, nil
+			Log.Out(Levels.Debug, "<-- %s", line.Text)
+
+			return line, nil
 		}
 	}
 
@@ -116,24 +150,30 @@ func (r *fifoReader) read(ctx context.Context, timeout time.Duration) (fifoLine,
 	defer timer.Stop()
 
 	select {
-	case <-ctx.Done():
-		return fifoLine{}, ctx.Err()
-	case l, ok := <-r.lineCh:
+	case <-runContext.Done():
+		return fifoLine{}, runContext.Err()
+	case line, ok := <-reader.lineCh:
 		if !ok {
-			if r.scanErr != nil {
-				return fifoLine{}, r.scanErr
+			if reader.scanErr != nil {
+				return fifoLine{}, fmt.Errorf("stream2cmd: FIFO read error: %w", reader.scanErr)
 			}
 
 			return fifoLine{}, io.EOF
 		}
 
-		return l, nil
+		Log.Out(Levels.Debug, "<-- %s", line.Text)
+
+		return line, nil
 	case <-timer.C:
 		return fifoLine{}, os.ErrDeadlineExceeded
 	}
 }
 
 // close closes the underlying FIFO file.
-func (r *fifoReader) close() error {
-	return r.file.Close()
+func (f *fifo) close() error {
+	if f.file == nil {
+		return nil
+	}
+
+	return f.file.Close()
 }
