@@ -29,14 +29,12 @@ type flags struct {
 	MaxLifeMs  Flag
 	TimeoutMs  Flag
 	TimePrefix Flag
-	D          Flag
 	Daemon     Flag
 	Debug      Flag
 	LS         Flag
 	List       Flag
-	End        Flag
-	V          Flag
-	Version    Flag
+	End     Flag
+	Version Flag
 	flagSet    *flag.FlagSet // cached after Load()
 	array      []*Flag       // cached after first Array() call
 }
@@ -87,11 +85,6 @@ var Flags = flags{
 		Desc:    "Prefix each line with the burst start Unix microsecond timestamp",
 		Remote:  true,
 	},
-	D: Flag{
-		CLI:     "d",
-		Default: false,
-		Desc:    "Run as a daemon (background process)",
-	},
 	Daemon: Flag{
 		CLI:     "daemon",
 		Short:   "d",
@@ -119,11 +112,6 @@ var Flags = flags{
 		Short:   "e",
 		Default: false,
 		Desc:    "Stop a running stream2cmd instance watching the given FIFO",
-	},
-	V: Flag{
-		CLI:     "v",
-		Default: false,
-		Desc:    "Print version and exit",
 	},
 	Version: Flag{
 		CLI:     "version",

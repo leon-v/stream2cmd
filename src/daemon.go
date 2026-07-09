@@ -106,7 +106,7 @@ func (daemon) ListInstances() {
 // Returns handled=true and an error (nil on success).
 func (daemon) Dispatch() (handled bool, err error) {
 
-	if Flags.V.Value().(bool) || Flags.Version.Value().(bool) {
+	if Flags.Version.Value().(bool) {
 		fmt.Println(version)
 
 		return true, nil
@@ -145,7 +145,7 @@ func (daemon) Dispatch() (handled bool, err error) {
 }
 
 func (daemon *daemon) Daemonise() error {
-	if (Flags.D.Value().(bool) || Flags.Daemon.Value().(bool)) && os.Getenv("STREAM2CMD_DAEMON") != "1" {
+	if Flags.Daemon.Value().(bool) && os.Getenv("STREAM2CMD_DAEMON") != "1" {
 		daemonCommand := exec.Command(os.Args[0], os.Args[1:]...)
 		daemonCommand.Env = append(os.Environ(), "STREAM2CMD_DAEMON=1")
 		daemonCommand.Stdin = nil
